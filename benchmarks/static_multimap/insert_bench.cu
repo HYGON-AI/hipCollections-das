@@ -1,3 +1,5 @@
+// Modified by Hygon Information Technology Co., Ltd., 2026.
+
 /*
  * Copyright (c) 2021-2026, NVIDIA CORPORATION.
  *

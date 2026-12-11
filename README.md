@@ -31,8 +31,11 @@ and HyperLogLog for bulk lookups, membership filtering, and cardinality estimati
 - The baseline is commit [`401e21a775bf9b4ef0bf0c8dd00b649d9dd3622f`](https://github.com/ROCm/hipCollections/commit/401e21a775bf9b4ef0bf0c8dd00b649d9dd3622f)
   on `amd-develop`.
 - ROCm hipCollections is an Apache-2.0-licensed HIP port of [NVIDIA/cuCollections](https://github.com/NVIDIA/cuCollections).
+  [NOTICE.txt](NOTICE.txt) also records AMD's MIT-licensed contributions.
 
 ## HCU Adaptation
+
+Modified by Hygon Information Technology Co., Ltd.
 
 - Supports the Hygon DTK and AICC build environment on Linux. Builds and benchmarks have been
   validated on `gfx936` and `gfx938` with the DTK 26.10 series.
@@ -65,3 +68,5 @@ After building, run `ctest --test-dir build --output-on-failure`.
 This project is distributed under the [Apache License 2.0](LICENSE.TXT).
 See [NOTICE.txt](NOTICE.txt) and the individual source files for upstream and third-party
 copyright notices and license terms.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the source revisions of separately
+adapted upstream changes.
