@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
+name: HCU unit tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hcu-unit-tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Catch2 / CTest (gfx938)
+    runs-on: [self-hosted, linux, x64, hipcollections-gfx938]
+    timeout-minutes: 35
+    steps:
+      - name: Check out PR merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and run HCU correctness tests
+        run: bash ci/test-hcu.sh "$RUNNER_TEMP/hipcollections-unit-tests"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hcu-unit-tests-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hipcollections-unit-tests/configure.log
+            ${{ runner.temp }}/hipcollections-unit-tests/build.log
+            ${{ runner.temp }}/hipcollections-unit-tests/ctest.log
+            ${{ runner.temp }}/hipcollections-unit-tests/ctest.xml
+          if-no-files-found: ignore
