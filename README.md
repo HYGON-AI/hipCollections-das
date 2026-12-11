@@ -57,10 +57,11 @@ for bulk insertion and lookup.
 To run the tests, configure with `BUILD_TESTS` and `CUCO_DOWNLOAD_ROARING_TESTDATA` set to `ON`.
 After building, run `ctest --test-dir build --output-on-failure`.
 
-The PR correctness workflow uses `ci/test-hcu.sh` on a dedicated, isolated Linux x64
+The PR correctness workflow uses `ci/test-hcu.sh` on a dedicated, isolated, ephemeral Linux x64
 runner labeled `hipcollections-gfx938`. The runner needs a visible gfx938 device,
-DTK with AICC, CMake, Ninja, and access to the upstream test dependencies. The job
-uploads the CTest results with its build logs.
+DTK with AICC, CMake, Ninja, and access to the upstream test dependencies. GitHub
+Actions captures the build and test logs and stores the JUnit report as a workflow
+artifact. The job removes its temporary files after the upload step.
 
 ## Current Limitations
 

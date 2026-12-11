@@ -25,17 +25,35 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and run HCU correctness tests
-        run: bash ci/test-hcu.sh "$RUNNER_TEMP/hipcollections-unit-tests"
+      - name: Create temporary test directory
+        id: test-dir
+        shell: bash
+        run: |
+          directory=$(mktemp -d -- "${RUNNER_TEMP:?}/hipcollections-unit-tests.XXXXXX")
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
 
-      - name: Upload test results
-        if: always()
+      - name: Build and run HCU correctness tests
+        env:
+          TEST_DIR: ${{ steps.test-dir.outputs.directory }}
+        run: bash ci/test-hcu.sh "$TEST_DIR"
+
+      - name: Upload JUnit results to GitHub
+        if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hcu-unit-tests-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/hipcollections-unit-tests/configure.log
-            ${{ runner.temp }}/hipcollections-unit-tests/build.log
-            ${{ runner.temp }}/hipcollections-unit-tests/ctest.log
-            ${{ runner.temp }}/hipcollections-unit-tests/ctest.xml
+          path: ${{ steps.test-dir.outputs.directory }}/ctest.xml
           if-no-files-found: ignore
+
+      - name: Remove temporary runner files
+        if: ${{ always() && steps.test-dir.outputs.directory != '' }}
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.test-dir.outputs.directory }}
+        run: |
+          if [[ "${TEST_DIR%/*}" != "${RUNNER_TEMP:?}" ||
+                "${TEST_DIR##*/}" != hipcollections-unit-tests.?????? ]]; then
+            printf 'Refusing to remove an unexpected test directory: %s\n' "$TEST_DIR" >&2
+            exit 1
+          fi
+          rm -rf -- "$TEST_DIR"

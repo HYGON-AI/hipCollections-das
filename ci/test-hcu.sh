@@ -76,10 +76,9 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -D RAPIDS_CMAKE_MODULE_PATH="$rapids_cmake" -D "rapids-cmake-dir=$rapids_cmake" \
   -D CPM_DOWNLOAD_LOCATION="$cpm" -D CPM_libhipcxx_SOURCE="$hipcxx" -D CPM_Catch2_SOURCE="$catch2" \
   -D BUILD_TESTS=ON -D BUILD_BENCHMARKS=OFF -D BUILD_EXAMPLES=OFF \
-  -D INSTALL_CUCO=OFF -D CUCO_DOWNLOAD_ROARING_TESTDATA=ON \
-  2>&1 | tee "$build_dir/configure.log"
+  -D INSTALL_CUCO=OFF -D CUCO_DOWNLOAD_ROARING_TESTDATA=ON
 
-cmake --build "$build_dir" --parallel "${JOBS:-8}" 2>&1 | tee "$build_dir/build.log"
+cmake --build "$build_dir" --parallel "${JOBS:-8}"
 
 # Header checks alone must not make an empty Catch2 suite appear to pass.
 inventory=$(LC_ALL=C ctest --test-dir "$build_dir" -N --exclude-regex '^cuco_header_')
@@ -88,4 +87,4 @@ if ! grep -Eq '^Total Tests: [1-9][0-9]*$' <<< "$inventory"; then
   exit 1
 fi
 ctest --test-dir "$build_dir" --parallel 1 --timeout 180 --no-tests=error \
-  --output-on-failure --output-junit "$build_dir/ctest.xml" 2>&1 | tee "$build_dir/ctest.log"
+  --output-on-failure --output-junit "$build_dir/ctest.xml"
