@@ -1,50 +1,151 @@
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-name: HCU unit tests
+name: HCU build and unit tests
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: hcu-unit-tests-pr-${{ github.event.pull_request.number }}
+  group: hcu-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  unit-tests:
-    name: Catch2 / CTest (gfx938)
-    runs-on: [self-hosted, linux, x64, hipcollections-gfx938]
-    timeout-minutes: 35
+  authorize:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      base_sha: ${{ steps.check.outputs.base_sha }}
+      head_sha: ${{ steps.check.outputs.head_sha }}
     steps:
-      - name: Check out PR merge commit
+      - name: Check PR event and maintainer approval
+        id: check
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const eventPr = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: eventPr.number,
+            });
+            if (pr.state !== 'open' || pr.base.ref !== 'main' ||
+                pr.head.sha !== eventPr.head.sha || !pr.head.repo) return;
+            const isFork = pr.head.repo.full_name !== pr.base.repo.full_name;
+            if (isFork) {
+              if (context.payload.action !== 'labeled' ||
+                  context.payload.label?.name !== 'ready-hcu' ||
+                  !pr.labels.some(label => label.name === 'ready-hcu')) return;
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                ...context.repo,
+                username: context.actor,
+              });
+              if (!['write', 'maintain', 'admin'].includes(data.permission)) return;
+            } else if (['labeled', 'unlabeled'].includes(context.payload.action)) {
+              return;
+            }
+            core.setOutput('base_sha', pr.base.sha);
+            core.setOutput('head_sha', pr.head.sha);
+            core.setOutput('ready', 'true');
+
+  build:
+    needs: authorize
+    if: needs.authorize.outputs.ready == 'true'
+    runs-on: hygon-build
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12
+    env:
+      DTK: /opt/dtk
+    steps:
+      - name: Check out approved PR merge commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify approved commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+      - name: Install AICC 2.0.0
+        shell: bash
+        run: bash ci/install-aicc-hcu.sh
+      - name: Build and install with AICC
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir=$(mktemp -d -- "${RUNNER_TEMP:?}/hipcollections-build.XXXXXX")
+          trap 'rm -rf -- "$build_dir"' EXIT
+          export BUILD_DIR="$build_dir"
+          TARGET_ARCH='gfx938;gfx936' bash ci/build-install-hcu.sh "$PWD"
 
+  unit-tests:
+    needs: [authorize, build]
+    if: needs.authorize.outputs.ready == 'true'
+    name: Catch2 / CTest (gfx938)
+    runs-on: hygon-bw1100-1card
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12
+      options: >-
+        --device /dev/kfd:/dev/kfd
+        --device /dev/dri:/dev/dri
+        --volume /opt/hyhal:/opt/hyhal:ro
+    env:
+      TARGET_ARCH: gfx938
+      DTK: /opt/dtk
+    steps:
+      - name: Check out approved PR merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify approved commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
       - name: Create temporary test directory
         id: test-dir
         shell: bash
         run: |
           directory=$(mktemp -d -- "${RUNNER_TEMP:?}/hipcollections-unit-tests.XXXXXX")
           printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
-
+      - name: Install AICC 2.0.0
+        shell: bash
+        run: bash ci/install-aicc-hcu.sh
       - name: Build and run HCU correctness tests
+        shell: bash
         env:
           TEST_DIR: ${{ steps.test-dir.outputs.directory }}
-        run: bash ci/test-hcu.sh "$TEST_DIR"
-
+        run: bash ci/test-hcu.sh "$TEST_DIR/tests"
       - name: Upload JUnit results to GitHub
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hcu-unit-tests-${{ github.run_attempt }}
-          path: ${{ steps.test-dir.outputs.directory }}/ctest.xml
-          if-no-files-found: ignore
-
+          path: ${{ steps.test-dir.outputs.directory }}/tests/ctest.xml
+          if-no-files-found: error
       - name: Remove temporary runner files
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         shell: bash
