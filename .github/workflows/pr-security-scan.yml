@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 #
 # PR compliance, quality, and security checks use the HYGON-AI quality gate.
-# The scheduled full-repository ROCm security scan remains separate.
+# ROCm's previous PR and weekly security workflows are disabled.
 
 name: Security scan (PR)
 
