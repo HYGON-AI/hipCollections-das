@@ -21,8 +21,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
-      pull-requests: read
+      pull-requests: write
     container:
       image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
     env:
@@ -77,6 +76,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import urllib.error
           import urllib.parse
           import urllib.request
           import xml.etree.ElementTree as ET
@@ -92,8 +92,13 @@ jobs:
               data = None if payload is None else json.dumps(payload).encode('utf-8')
               req = urllib.request.Request(api + path, data=data, method=method,
                                            headers=headers)
-              with urllib.request.urlopen(req, timeout=30) as response:
-                  return json.load(response)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  raise RuntimeError(
+                      f'GitHub API {method} {path} returned {error.code}: '
+                      f'{error.read().decode("utf-8", "replace")}') from error
 
           head_repo = os.environ['SOURCE_HEAD_REPO']
           head = head_repo.split('/', 1)[0] + ':' + os.environ['SOURCE_HEAD_BRANCH']
