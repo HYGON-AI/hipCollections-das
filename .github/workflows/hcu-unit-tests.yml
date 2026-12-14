@@ -1,50 +1,183 @@
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-name: HCU unit tests
+name: HCU build and unit tests
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: hcu-unit-tests-pr-${{ github.event.pull_request.number }}
+  group: hcu-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  unit-tests:
-    name: Catch2 / CTest (gfx938)
-    runs-on: [self-hosted, linux, x64, hipcollections-gfx938]
-    timeout-minutes: 35
+  authorize:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'ready-hcu')
+    runs-on: hygon-build
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      base_sha: ${{ steps.check.outputs.base_sha }}
+      head_sha: ${{ steps.check.outputs.head_sha }}
     steps:
-      - name: Check out PR merge commit
+      - name: Check PR event and maintainer approval
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          EVENT_ACTOR: ${{ github.actor }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          repository = os.environ['GITHUB_REPOSITORY']
+          headers = {
+              'Accept': 'application/vnd.github+json',
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+          }
+
+          def get(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/' + repository + path,
+                  headers=headers,
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          pr = get('/pulls/' + os.environ['PR_NUMBER'])
+          if (pr['state'] != 'open' or pr['base']['ref'] != 'main' or
+                  pr['head']['sha'] != os.environ['PR_HEAD_SHA'] or
+                  not pr['head']['repo']):
+              raise SystemExit('PR is no longer eligible for this run')
+
+          is_fork = pr['head']['repo']['full_name'] != pr['base']['repo']['full_name']
+          if is_fork:
+              if (os.environ['EVENT_ACTION'] != 'labeled' or
+                      os.environ['EVENT_LABEL'] != 'ready-hcu' or
+                      not any(label['name'] == 'ready-hcu' for label in pr['labels'])):
+                  raise SystemExit('A fresh ready-hcu label is required')
+              actor = urllib.parse.quote(os.environ['EVENT_ACTOR'], safe='')
+              permission = get('/collaborators/' + actor + '/permission')['permission']
+              if permission not in ('write', 'maintain', 'admin'):
+                  raise SystemExit('The label actor needs write access')
+          elif os.environ['EVENT_ACTION'] in ('labeled', 'unlabeled'):
+              raise SystemExit('Same-repository PRs run on code updates')
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write('base_sha=' + pr['base']['sha'] + '\n')
+              output.write('head_sha=' + pr['head']['sha'] + '\n')
+              output.write('ready=true\n')
+          PY
+
+  build:
+    needs: authorize
+    if: needs.authorize.outputs.ready == 'true'
+    runs-on: hygon-build
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
+    env:
+      DTK: /opt/dtk
+    steps:
+      - name: Check out approved PR merge commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify approved commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+      - name: Install AICC 2.0.0
+        shell: bash
+        run: bash ci/install-aicc-hcu.sh
+      - name: Build and install with AICC
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir=$(mktemp -d -- "${RUNNER_TEMP:?}/hipcollections-build.XXXXXX")
+          trap 'rm -rf -- "$build_dir"' EXIT
+          export BUILD_DIR="$build_dir"
+          TARGET_ARCH='gfx938;gfx936' bash ci/build-install-hcu.sh "$PWD"
 
+  unit-tests:
+    needs: [authorize, build]
+    if: needs.authorize.outputs.ready == 'true'
+    name: Catch2 / CTest (gfx938)
+    runs-on: hygon-bw1100-1card
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
+      options: >-
+        --device /dev/kfd:/dev/kfd
+        --device /dev/dri:/dev/dri
+        --volume /opt/hyhal:/opt/hyhal:ro
+    env:
+      TARGET_ARCH: gfx938
+      DTK: /opt/dtk
+    steps:
+      - name: Check out approved PR merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify approved commits
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.authorize.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.authorize.outputs.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
       - name: Create temporary test directory
         id: test-dir
         shell: bash
         run: |
           directory=$(mktemp -d -- "${RUNNER_TEMP:?}/hipcollections-unit-tests.XXXXXX")
           printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
-
+      - name: Install AICC 2.0.0
+        shell: bash
+        run: bash ci/install-aicc-hcu.sh
       - name: Build and run HCU correctness tests
+        shell: bash
         env:
           TEST_DIR: ${{ steps.test-dir.outputs.directory }}
-        run: bash ci/test-hcu.sh "$TEST_DIR"
-
+        run: bash ci/test-hcu.sh "$TEST_DIR/tests"
       - name: Upload JUnit results to GitHub
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hcu-unit-tests-${{ github.run_attempt }}
-          path: ${{ steps.test-dir.outputs.directory }}/ctest.xml
-          if-no-files-found: ignore
-
+          path: ${{ steps.test-dir.outputs.directory }}/tests/ctest.xml
+          if-no-files-found: error
       - name: Remove temporary runner files
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         shell: bash

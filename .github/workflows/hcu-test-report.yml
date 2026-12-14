@@ -1,0 +1,141 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
+name: HCU PR test report
+
+on:
+  workflow_run:
+    workflows: [HCU build and unit tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'success' ||
+       github.event.workflow_run.conclusion == 'failure')
+    runs-on: hygon-build
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    container:
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+      SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      SOURCE_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      SOURCE_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SOURCE_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+    steps:
+      - name: Find JUnit artifact
+        id: artifact
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          name = 'hcu-unit-tests-' + os.environ['SOURCE_ATTEMPT']
+          url = ('https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY'] +
+                 '/actions/runs/' + os.environ['SOURCE_RUN_ID'] + '/artifacts?per_page=100')
+          request = urllib.request.Request(url, headers={
+              'Accept': 'application/vnd.github+json',
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+          })
+          with urllib.request.urlopen(request, timeout=30) as response:
+              artifacts = json.load(response)['artifacts']
+          match = next((item for item in artifacts
+                        if item['name'] == name and not item['expired']), None)
+          if match:
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                  output.write('name=' + name + '\n')
+                  output.write('id=' + str(match['id']) + '\n')
+          else:
+              print('This run has no JUnit XML artifact to publish.')
+          PY
+      - name: Download JUnit XML
+        if: steps.artifact.outputs.name != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: report
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Update PR test result comment
+        if: steps.artifact.outputs.name != ''
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          repository = os.environ['GITHUB_REPOSITORY']
+          api = 'https://api.github.com/repos/' + repository
+          headers = {
+              'Accept': 'application/vnd.github+json',
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+          }
+
+          def request(path, method='GET', payload=None):
+              data = None if payload is None else json.dumps(payload).encode('utf-8')
+              req = urllib.request.Request(api + path, data=data, method=method,
+                                           headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.load(response)
+
+          head_repo = os.environ['SOURCE_HEAD_REPO']
+          head = head_repo.split('/', 1)[0] + ':' + os.environ['SOURCE_HEAD_BRANCH']
+          query = urllib.parse.urlencode({'state': 'open', 'base': 'main', 'head': head})
+          prs = request('/pulls?' + query)
+          pr = next((item for item in prs
+                     if item['head']['sha'] == os.environ['SOURCE_HEAD_SHA'] and
+                     item['head']['repo']['full_name'] == head_repo), None)
+          if pr is None:
+              raise SystemExit('No current PR matches the completed test run')
+
+          root = ET.parse('report/ctest.xml').getroot()
+          cases = list(root.iter('testcase'))
+          if not cases:
+              raise SystemExit('JUnit XML contains no test cases')
+          failures = sum(case.find('failure') is not None for case in cases)
+          errors = sum(case.find('error') is not None for case in cases)
+          skipped = sum(case.find('skipped') is not None for case in cases)
+          passed = len(cases) - failures - errors - skipped
+          marker = '<!-- hipcollections-hcu-test-results -->'
+          run_url = ('https://github.com/' + repository + '/actions/runs/' +
+                     os.environ['SOURCE_RUN_ID'])
+          artifact_url = run_url + '/artifacts/' + os.environ['ARTIFACT_ID']
+          body = (marker + '\n### HCU PR 测试结果（gfx938）\n\n' +
+                  f'CTest：**{passed} 通过 / {failures} 失败 / {errors} 错误 / '
+                  f'{skipped} 跳过**（共 {len(cases)} 项）\n\n' +
+                  f'[下载 JUnit XML 报告]({artifact_url}) · '
+                  f'提交 `{os.environ["SOURCE_HEAD_SHA"][:7]}`')
+
+          number = pr['number']
+          for page in range(1, 11):
+              comments = request(f'/issues/{number}/comments?per_page=100&page={page}')
+              previous = next((item for item in comments
+                               if item['user']['login'] == 'github-actions[bot]' and
+                               marker in item['body']), None)
+              if previous:
+                  request('/issues/comments/' + str(previous['id']), 'PATCH',
+                          {'body': body})
+                  break
+              if len(comments) < 100:
+                  request(f'/issues/{number}/comments', 'POST', {'body': body})
+                  break
+          else:
+              raise SystemExit('Could not locate an existing test result comment')
+          PY
