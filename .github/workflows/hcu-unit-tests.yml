@@ -173,11 +173,19 @@ jobs:
         run: bash ci/test-hcu.sh "$TEST_DIR/tests"
       - name: Upload JUnit results to GitHub
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
+        id: junit-artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hcu-unit-tests-${{ github.run_attempt }}
           path: ${{ steps.test-dir.outputs.directory }}/tests/ctest.xml
           if-no-files-found: error
+      - name: Summarize JUnit results
+        if: ${{ always() && steps.test-dir.outputs.directory != '' }}
+        shell: bash
+        env:
+          JUNIT_ARTIFACT_URL: ${{ steps.junit-artifact.outputs.artifact-url }}
+          TEST_DIR: ${{ steps.test-dir.outputs.directory }}
+        run: python3 ci/summarize-junit.py "$TEST_DIR/tests/ctest.xml"
       - name: Remove temporary runner files
         if: ${{ always() && steps.test-dir.outputs.directory != '' }}
         shell: bash
