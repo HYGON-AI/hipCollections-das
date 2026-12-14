@@ -4,7 +4,7 @@
 name: HCU build and unit tests
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
@@ -17,6 +17,9 @@ concurrency:
 
 jobs:
   authorize:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'ready-hcu')
     runs-on: hygon-build
     permissions:
       contents: read
@@ -63,7 +66,7 @@ jobs:
     permissions:
       contents: read
     container:
-      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
     env:
       DTK: /opt/dtk
     steps:
@@ -102,7 +105,7 @@ jobs:
     permissions:
       contents: read
     container:
-      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12
+      image: 10.16.1.152:5000/hcu/base/dtk:26.10-rockylinux8.6-py3.12@sha256:53a585e2d810c7f83245b3646cd1e13c0559d665a667deeaa4b876f24cc90f79
       options: >-
         --device /dev/kfd:/dev/kfd
         --device /dev/dri:/dev/dri
